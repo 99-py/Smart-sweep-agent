@@ -80,6 +80,45 @@ class SessionRepository:
 
         return message
 
+    def add_turn_messages(
+            self,
+            db: Session,
+            session_id: str,
+            user_content: str,
+            assistant_content: str,
+            user_metadata: Optional[dict] = None,
+            assistant_metadata: Optional[dict] = None,
+    ) -> tuple[ChatMessageORM, ChatMessageORM]:
+        """在单个事务内原子写入一轮用户提问与助手回复，避免半截入库并减少往返。"""
+        now = datetime.now()
+        user_msg = ChatMessageORM(
+            session_id=session_id,
+            role="user",
+            content=user_content,
+            metadata_json=json.dumps(user_metadata, ensure_ascii=False) if user_metadata else None,
+            created_at=now,
+        )
+        assistant_msg = ChatMessageORM(
+            session_id=session_id,
+            role="assistant",
+            content=assistant_content,
+            metadata_json=json.dumps(assistant_metadata, ensure_ascii=False) if assistant_metadata else None,
+            created_at=now,
+        )
+        db.add(user_msg)
+        db.add(assistant_msg)
+
+        session = self.get_session(db, session_id)
+        if session:
+            session.updated_at = now
+            if not session.title and user_content:
+                session.title = user_content[:20]
+
+        db.commit()
+        db.refresh(user_msg)
+        db.refresh(assistant_msg)
+        return user_msg, assistant_msg
+
     def get_messages(
             self,
             db: Session,
@@ -87,7 +126,7 @@ class SessionRepository:
     ) -> List[ChatMessageORM]:
         return db.query(ChatMessageORM).filter(
             ChatMessageORM.session_id == session_id
-        ).order_by(ChatMessageORM.created_at.asc()).all()
+        ).order_by(ChatMessageORM.created_at.asc(), ChatMessageORM.id.asc()).all()
 
     # 获取会话列表
     def list_sessions(
