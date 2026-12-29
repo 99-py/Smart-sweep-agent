@@ -62,6 +62,16 @@ def test_verify_session_access_blocks_idor():
         chat_router._verify_session_access(owned_session, None)
 
 
+def _fake_db_scope():
+    from contextlib import contextmanager
+
+    @contextmanager
+    def _scope():
+        yield MagicMock()
+
+    return _scope()
+
+
 def test_chat_endpoint_blocks_cross_user_session_and_propagates_context():
     owned_session = SimpleNamespace(id="sess-1", user_id="user-1")
     other_user = SimpleNamespace(id="user-2")
@@ -75,21 +85,20 @@ def test_chat_endpoint_blocks_cross_user_session_and_propagates_context():
             yield "你好"
             yield "！"
 
-    with patch.object(chat_router.session_manager, "get_or_create_session", return_value=owned_session), \
+    with patch.object(chat_router, "db_session_scope", side_effect=lambda: _fake_db_scope()), \
+         patch.object(chat_router.session_manager, "get_or_create_session", return_value=owned_session), \
          patch.object(chat_router.session_manager, "get_messages", return_value=[]), \
-         patch.object(chat_router.session_manager, "add_message"), \
+         patch.object(chat_router.session_manager, "add_turn_messages"), \
          patch.object(chat_router, "get_agent", return_value=FakeAgent()):
         with pytest.raises(ForbiddenException):
             chat_router.chat(
                 request=ChatRequest(query="你好", session_id="sess-1"),
-                db=MagicMock(),
                 _=None,
                 current_user=other_user,
             )
 
         resp = chat_router.chat(
             request=ChatRequest(query="你好", session_id="sess-1"),
-            db=MagicMock(),
             _=None,
             current_user=owner_user,
         )
@@ -108,13 +117,13 @@ def test_chat_endpoint_sanitizes_internal_errors():
         def execute_stream(self, query, history=None):
             raise RuntimeError("SELECT * FROM secret_table failed at /srv/app.py")
 
-    with patch.object(chat_router.session_manager, "get_or_create_session", return_value=session), \
+    with patch.object(chat_router, "db_session_scope", side_effect=lambda: _fake_db_scope()), \
+         patch.object(chat_router.session_manager, "get_or_create_session", return_value=session), \
          patch.object(chat_router.session_manager, "get_messages", return_value=[]), \
          patch.object(chat_router, "get_agent", return_value=BrokenAgent()):
         with pytest.raises(AgentException) as exc_info:
             chat_router.chat(
                 request=ChatRequest(query="你好", session_id="sess-1"),
-                db=MagicMock(),
                 _=None,
                 current_user=user,
             )
@@ -140,21 +149,20 @@ def test_chat_stream_blocks_idor_sets_context_and_sanitizes_errors():
         def execute_event_stream(self, query, history=None):
             raise RuntimeError("db password leaked")
 
-    with patch.object(chat_router.session_manager, "get_or_create_session", return_value=owned_session), \
+    with patch.object(chat_router, "db_session_scope", side_effect=lambda: _fake_db_scope()), \
+         patch.object(chat_router.session_manager, "get_or_create_session", return_value=owned_session), \
          patch.object(chat_router.session_manager, "get_messages", return_value=[]), \
-         patch.object(chat_router.session_manager, "add_message"), \
+         patch.object(chat_router.session_manager, "add_turn_messages"), \
          patch.object(chat_router, "get_agent", return_value=FakeAgent()):
         with pytest.raises(ForbiddenException):
             chat_router.chat_stream(
                 request=ChatRequest(query="你好", session_id="sess-stream"),
-                db=MagicMock(),
                 _=None,
                 current_user=other_user,
             )
 
         response = chat_router.chat_stream(
             request=ChatRequest(query="你好", session_id="sess-stream"),
-            db=MagicMock(),
             _=None,
             current_user=owner_user,
         )
@@ -172,12 +180,12 @@ def test_chat_stream_blocks_idor_sets_context_and_sanitizes_errors():
     assert current_user_id_var.get() is None
     assert current_session_id_var.get() is None
 
-    with patch.object(chat_router.session_manager, "get_or_create_session", return_value=owned_session), \
+    with patch.object(chat_router, "db_session_scope", side_effect=lambda: _fake_db_scope()), \
+         patch.object(chat_router.session_manager, "get_or_create_session", return_value=owned_session), \
          patch.object(chat_router.session_manager, "get_messages", return_value=[]), \
          patch.object(chat_router, "get_agent", return_value=BrokenAgent()):
         response = chat_router.chat_stream(
             request=ChatRequest(query="你好", session_id="sess-stream"),
-            db=MagicMock(),
             _=None,
             current_user=owner_user,
         )

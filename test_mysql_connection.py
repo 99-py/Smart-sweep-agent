@@ -1,5 +1,6 @@
-import sys
 import os
+import sys
+from urllib.parse import unquote, urlsplit
 import pymysql
 from dotenv import load_dotenv
 
@@ -10,19 +11,27 @@ if sys.platform == "win32":
 load_dotenv()
 
 url = os.getenv("DATABASE_URL", "")
-print("DATABASE_URL:", url)
-print()
+if url.startswith("sqlite"):
+    print(f"DATABASE_URL is configured for SQLite mode: {url}")
+    sys.exit(0)
 
-# Parse: mysql+pymysql://user:pass@host:port/dbname?params
-try:
-    after_scheme = url.split("://")[1]
-    auth_host, db_part = after_scheme.split("/", 1)
-    user_pass, host_port = auth_host.rsplit("@", 1)
-    user, password = user_pass.split(":", 1)
-    host, port = host_port.split(":", 1)
-    database = db_part.split("?")[0]
-except Exception as e:
-    print("Failed to parse DATABASE_URL:", e)
+if not url:
+    print("DATABASE_URL is empty. Please configure it in .env.")
+    sys.exit(1)
+
+parsed = urlsplit(url)
+if not parsed.scheme.startswith("mysql"):
+    print(f"Unsupported scheme for MySQL connection check: {parsed.scheme}")
+    sys.exit(1)
+
+user = unquote(parsed.username or "")
+password = unquote(parsed.password or "")
+host = parsed.hostname or "localhost"
+port = parsed.port or 3306
+database = parsed.path.lstrip("/")
+
+if not user or not database:
+    print("Failed to parse required user or database name from DATABASE_URL.")
     sys.exit(1)
 
 print(f"host={host}  port={port}  user={user}  database={database}")
@@ -30,7 +39,7 @@ print()
 
 print("--- Step 1: connect to MySQL server (no db) ---")
 try:
-    conn = pymysql.connect(host=host, port=int(port), user=user, password=password)
+    conn = pymysql.connect(host=host, port=port, user=user, password=password)
     print("MySQL server connection: OK")
 except pymysql.err.OperationalError as e:
     print("MySQL server connection FAILED:", e)
@@ -44,29 +53,30 @@ except pymysql.err.OperationalError as e:
 print()
 print("--- Step 2: check if database exists ---")
 cursor = conn.cursor()
-cursor.execute("SHOW DATABASES")
-databases = [row[0] for row in cursor.fetchall()]
+try:
+    cursor.execute("SHOW DATABASES")
+    databases = [row[0] for row in cursor.fetchall()]
 
-if database in databases:
-    print(f"Database '{database}': EXISTS")
-    cursor.execute(f"USE `{database}`")
-    cursor.execute("SHOW TABLES")
-    tables = [row[0] for row in cursor.fetchall()]
-    if tables:
-        print(f"Tables already created: {', '.join(tables)}")
+    if database in databases:
+        print(f"Database '{database}': EXISTS")
+        cursor.execute(f"USE `{database}`")
+        cursor.execute("SHOW TABLES")
+        tables = [row[0] for row in cursor.fetchall()]
+        if tables:
+            print(f"Tables already created: {', '.join(tables)}")
+        else:
+            print(f"Database '{database}' exists but has NO tables yet.")
+            print("-> Start FastAPI service and tables will be created automatically.")
     else:
-        print(f"Database '{database}' exists but has NO tables yet.")
-        print("-> Start FastAPI service and tables will be created automatically.")
-else:
-    print(f"Database '{database}': NOT FOUND")
-    print(f"Existing databases: {', '.join(databases)}")
-    print()
-    print("Creating database now...")
-    cursor.execute(
-        f"CREATE DATABASE `{database}` CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci"
-    )
-    print(f"Database '{database}' created successfully.")
-    print("-> Now start FastAPI service and tables will be created automatically.")
-
-cursor.close()
-conn.close()
+        print(f"Database '{database}': NOT FOUND")
+        print(f"Existing databases: {', '.join(databases)}")
+        print()
+        print("Creating database now...")
+        cursor.execute(
+            f"CREATE DATABASE `{database}` CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci"
+        )
+        print(f"Database '{database}' created successfully.")
+        print("-> Now start FastAPI service and tables will be created automatically.")
+finally:
+    cursor.close()
+    conn.close()

@@ -37,6 +37,24 @@ class SessionManager:
             metadata=metadata,
         )
 
+    def add_turn_messages(
+            self,
+            db: Session,
+            session_id: str,
+            user_content: str,
+            assistant_content: str,
+            user_metadata: Optional[dict] = None,
+            assistant_metadata: Optional[dict] = None,
+    ):
+        return session_repository.add_turn_messages(
+            db=db,
+            session_id=session_id,
+            user_content=user_content,
+            assistant_content=assistant_content,
+            user_metadata=user_metadata,
+            assistant_metadata=assistant_metadata,
+        )
+
     def get_session(
             self,
             db: Session,
