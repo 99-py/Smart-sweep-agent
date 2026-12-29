@@ -9,9 +9,13 @@ import time, json
 from fastapi import APIRouter, Depends
 from fastapi.responses import StreamingResponse
 from sqlalchemy.orm import Session
-from agent.react_agent import ReactAgent
 from api.dependencies.rate_limit import rate_limit
-from api.context import request_id_var, request_start_time_var
+from api.context import (
+    request_id_var,
+    request_start_time_var,
+    current_user_id_var,
+    current_session_id_var,
+)
 from api.schemas.chat import ChatRequest
 from api.schemas.response import ChatApiResponse, ChatData, ApiResponse
 from session.session_manager import session_manager
@@ -43,7 +47,17 @@ def _sse_event(data: dict) -> str:
     """
     return f"data: {json.dumps(data, ensure_ascii=False)}\n\n"
 
-agent = ReactAgent()
+_agent = None
+
+
+def get_agent():
+    """惰性初始化 ReactAgent，避免模块导入阶段即依赖模型配置和外部密钥。"""
+    global _agent
+    if _agent is None:
+        from agent.react_agent import ReactAgent
+        _agent = ReactAgent()
+    return _agent
+
 
 @router.post("/chat", response_model=ChatApiResponse)
 def chat(
@@ -64,15 +78,19 @@ def chat(
         user_id=user_id,
     )
 
+    _verify_session_access(session, current_user)
+
     # 获取历史记录, 支持多轮对话, 对应的修改agent.execute_stream方法
     history = session_manager.get_messages(
         db=db,
         session_id=session.id,
     )
 
+    uid_token = current_user_id_var.set(user_id)
+    sid_token = current_session_id_var.set(session.id)
     try:
         response_chunks = []
-        for chunk in agent.execute_stream(
+        for chunk in get_agent().execute_stream(
             query=request.query,
             history=history
         ):
@@ -81,7 +99,10 @@ def chat(
         answer = "".join(response_chunks).strip()
     except Exception as e:
         logger.error(f"[chat] Agent执行失败: {e}", exc_info=True)
-        raise AgentException(message=f"智能体执行失败: {str(e)}")
+        raise AgentException(message="智能体服务暂时不可用，请稍后重试")
+    finally:
+        current_user_id_var.reset(uid_token)
+        current_session_id_var.reset(sid_token)
 
     if not answer:
         answer = "抱歉, 我暂时无法回答这个问题"
@@ -133,6 +154,8 @@ def chat_stream(
         user_id=user_id,
     )
 
+    _verify_session_access(session, current_user)
+
     history = session_manager.get_messages(
         db=db,
         session_id=session.id,
@@ -150,10 +173,30 @@ def chat_stream(
                 "request_id": request_id,
             })
 
-            for event in agent.execute_event_stream(
-                query=request.query,
-                history=history
-            ):
+            # Starlette 对同步生成器每次 next() 都会在独立的 Context 中执行，
+            # 因此 ContextVar 的 set/reset 不能跨越 yield，需包裹每一次同步推进。
+            uid_token = current_user_id_var.set(user_id)
+            sid_token = current_session_id_var.set(session.id)
+            try:
+                event_iter = iter(get_agent().execute_event_stream(
+                    query=request.query,
+                    history=history
+                ))
+            finally:
+                current_user_id_var.reset(uid_token)
+                current_session_id_var.reset(sid_token)
+
+            while True:
+                uid_token = current_user_id_var.set(user_id)
+                sid_token = current_session_id_var.set(session.id)
+                try:
+                    event = next(event_iter)
+                except StopIteration:
+                    break
+                finally:
+                    current_user_id_var.reset(uid_token)
+                    current_session_id_var.reset(sid_token)
+
                 event_type = event.get("type")
                 content = event.get("content", "")
 
@@ -207,7 +250,7 @@ def chat_stream(
 
             yield _sse_event({
                 "type": "error",
-                "message": f"Agent执行失败: {str(e)}",
+                "message": "智能体服务暂时不可用，请稍后重试",
             })
 
     # 普通JSON是: 后端全部生成后 -> 一次性返回

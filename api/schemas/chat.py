@@ -4,12 +4,19 @@
    避免接口里到处些裸字典
 """
 from typing import Optional
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, field_validator
 
 
 class ChatRequest(BaseModel):
-    query: str = Field(..., description="用户输入的问题")
-    session_id: Optional[str] = Field(default=None, description="会话ID")
+    query: str = Field(..., min_length=1, max_length=2000, description="用户输入的问题")
+    session_id: Optional[str] = Field(default=None, max_length=64, description="会话ID")
+
+    @field_validator("query")
+    @classmethod
+    def validate_query_not_blank(cls, value: str) -> str:
+        if not value.strip():
+            raise ValueError("问题不能为空")
+        return value
 
 
 class ChatResponse(BaseModel):

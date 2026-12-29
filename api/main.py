@@ -1,7 +1,9 @@
+import os
 import time, uuid, session.models
 from api.context import request_id_var, request_start_time_var
 from fastapi import FastAPI, Request
 from fastapi.responses import JSONResponse
+from starlette.exceptions import HTTPException as StarletteHTTPException
 from api.exceptions.business import BusinessException
 from api.middleware.middleware import LoggingMiddleware
 from api.routers import health, chat, auth
@@ -16,21 +18,21 @@ app = FastAPI(
     version="0.5.0",
 )
 
-# 开发阶段允许所有来源, 生产环境换成具体域名
+# 开发阶段允许本地来源, 生产环境可通过 CORS_ORIGINS（逗号分隔）扩展域名
 origins = [
     "http://localhost:5173",    # vite默认端口
     "http://localhost:5174",
     "http://127.0.0.1:5173",
-    "http://127.0.1:5174",
+    "http://127.0.0.1:5174",
 ]
-
-app.add_middleware(
-    CORSMiddleware,
-    allow_origins=origins,      # 允许的来源
-    allow_credentials=True,     # 允许携带 Cookie (JWT 存 Cookie 时需要)
-    allow_methods=["*"],        # 允许所有 HTTP 方法(GET……)
-    allow_headers=["*"],        # 允许所有的请求头(包括 Authorization)
-)
+extra_origins = [
+    origin.strip()
+    for origin in os.getenv("CORS_ORIGINS", "").split(",")
+    if origin.strip()
+]
+for origin in extra_origins:
+    if origin not in origins:
+        origins.append(origin)
 
 # 自动创建所有的表
 Base.metadata.create_all(bind=engine)
@@ -60,6 +62,15 @@ async def add_request_context(request: Request, call_next):
 
     return response
 
+# Starlette 后注册的中间件位于最外层，确保错误响应也携带 CORS 头
+app.add_middleware(
+    CORSMiddleware,
+    allow_origins=origins,      # 允许的来源
+    allow_credentials=True,     # 允许携带 Cookie (JWT 存 Cookie 时需要)
+    allow_methods=["*"],        # 允许所有 HTTP 方法(GET……)
+    allow_headers=["*"],        # 允许所有的请求头(包括 Authorization)
+)
+
 # 捕获业务异常
 @app.exception_handler(BusinessException)
 async def business_exception_handler(request: Request, exc: BusinessException):
@@ -79,6 +90,30 @@ async def business_exception_handler(request: Request, exc: BusinessException):
         }
     )
 
+@app.exception_handler(StarletteHTTPException)
+async def http_exception_handler(request: Request, exc: StarletteHTTPException):
+    request_id = request_id_var.get()
+    elapsed = (time.time() - request_start_time_var.get()) * 1000
+
+    if isinstance(exc.detail, dict):
+        message = exc.detail.get("message", "请求处理失败")
+        data = exc.detail.get("data")
+    else:
+        message = str(exc.detail) if exc.detail else "请求处理失败"
+        data = None
+
+    return JSONResponse(
+        status_code=exc.status_code,
+        content={
+            "code": exc.status_code,
+            "message": message,
+            "data": data,
+            "request_id": request_id,
+            "elapsed_ms": round(elapsed, 2),
+        },
+        headers=exc.headers,
+    )
+
 @app.exception_handler(Exception)
 async def global_exception_handler(request: Request, exc: Exception):
     request_id = request_id_var.get()
@@ -90,8 +125,8 @@ async def global_exception_handler(request: Request, exc: Exception):
         status_code=500,
         content={
             "code": 500,
-            "message": "服务内部错误",
-            "data": {"error": str(exc)},
+            "message": "服务内部错误，请稍后重试",
+            "data": None,
             "request_id": request_id,
             "elapsed_ms": round(elapsed, 2)
         }

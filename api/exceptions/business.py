@@ -15,8 +15,12 @@ class BusinessException(Exception):
         super().__init__(message)
 
 class RateLimitException(BusinessException):
-    def __init__(self, message: str = "请求过于频繁, 请稍后再试"):
-        super().__init__(code=429, message=message)
+    def __init__(
+            self,
+            message: str = "请求过于频繁, 请稍后再试",
+            data: Optional[Any] = None,
+    ):
+        super().__init__(code=429, message=message, data=data)
 
 class SessionNotFoundException(BusinessException):
     def __init__(self, session_id: str):

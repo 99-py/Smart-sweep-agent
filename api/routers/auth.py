@@ -4,6 +4,7 @@ from fastapi import APIRouter, Depends
 from passlib.context import CryptContext
 from sqlalchemy.orm import Session
 from api.dependencies.auth import get_current_user
+from api.dependencies.rate_limit import auth_rate_limit
 from api.exceptions.business import BusinessException
 from api.context import request_id_var
 from api.schemas.auth import LoginRequest, RegisterRequest, TokenData, UserInfo
@@ -21,7 +22,11 @@ pwd_context = CryptContext(schemes=["bcrypt"], deprecated="auto")
 
 
 @router.post("/register", response_model=ApiResponse, status_code=201)
-def register(request: RegisterRequest, db: Session = Depends(get_db)):
+def register(
+        request: RegisterRequest,
+        db: Session = Depends(get_db),
+        _: None = Depends(auth_rate_limit),
+):
     existing = session_manager.get_user_by_username(db=db, username=request.username)
     if existing:
         raise BusinessException(code=409, message="用户名已存在")
@@ -41,7 +46,11 @@ def register(request: RegisterRequest, db: Session = Depends(get_db)):
     )
 
 @router.post("/login", response_model=ApiResponse)
-def login(request: LoginRequest, db: Session = Depends(get_db)):
+def login(
+        request: LoginRequest,
+        db: Session = Depends(get_db),
+        _: None = Depends(auth_rate_limit),
+):
     user = session_manager.get_user_by_username(db=db, username=request.username)
 
     if not user or not pwd_context.verify(request.password, user.password_hash):

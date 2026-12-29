@@ -1,7 +1,8 @@
 from typing import Optional
-from fastapi import Depends, HTTPException
+from fastapi import Depends
 from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
 from sqlalchemy.orm import Session
+from api.exceptions.business import UnauthorizedException
 from session.session_manager import session_manager
 from utils.db import get_db
 from utils.jwt_handler import decode_access_token
@@ -20,33 +21,21 @@ def get_current_user(
         db: Session = Depends(get_db),
 ):
     if not credentials:
-        raise HTTPException(
-            status_code=401,
-            detail={"code": 401, "message": "未提供认证令牌"},
-        )
+        raise UnauthorizedException("未提供认证令牌")
 
     payload = decode_access_token(credentials.credentials)
 
     if not payload:
-        raise HTTPException(
-            status_code=401,
-            detail={"code": 401, "message": "令牌无效或已过期"},
-        )
+        raise UnauthorizedException("令牌无效或已过期")
 
     # sub指的是subject, 用来标识当前用户, 行业规范
     user_id = payload.get("sub")
     if not user_id:
-        raise HTTPException(
-            status_code=401,
-            detail={"code": 401, "message": "令牌数据异常"},
-        )
+        raise UnauthorizedException("令牌数据异常")
 
     user = session_manager.get_user(db=db, user_id=user_id)
     if not user or not user.is_active:
-        raise HTTPException(
-            status_code=401,
-            detail={"code": 401, "message": "用户不存在或已禁用"},
-        )
+        raise UnauthorizedException("用户不存在或已禁用")
 
     return user
 

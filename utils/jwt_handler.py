@@ -1,4 +1,4 @@
-from datetime import datetime, timedelta
+from datetime import datetime, timedelta, timezone
 from typing import Optional
 from jose import JWTError, jwt
 from utils.config_handler import auth_conf
@@ -8,7 +8,7 @@ from utils.config_handler import auth_conf
 def create_access_token(data: dict, expires_delta: Optional[timedelta] = None) -> str:
     to_encode = data.copy()
     # 计算过期时间
-    expire = datetime.utcnow() + (
+    expire = datetime.now(timezone.utc) + (
         expires_delta or timedelta(minutes=auth_conf.get("access_token_expire_minutes", 60))
     )
     to_encode.update({"exp": expire})

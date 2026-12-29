@@ -3,11 +3,15 @@ port: 6379
 db: 0
 password:
 decode_responses: true
+trust_proxy_headers: false          # 是否信任反向代理转发头（仅部署在受控Nginx后开启）
+trusted_proxies: ["127.0.0.1", "::1"]
 
 cache:
   rag_ttl: 300                      # RAG 缓存过期时间（秒）
   rate_limit_ttl: 60                # 限流窗口时间（秒）
   rate_limit_max_requests: 10       # 限流窗口内最大请求数
+  auth_rate_limit_ttl: 60           # 认证接口限流窗口时间（秒）
+  auth_rate_limit_max_requests: 5   # 认证接口窗口内最大请求数
 
 
 
