@@ -20,12 +20,13 @@ for message in st.session_state["message"]:
 prompt = st.chat_input()
 
 if prompt:
+    history = list(st.session_state["message"])
     st.chat_message("user").write(prompt)
     st.session_state["message"].append({"role": "user", "content": prompt})
 
     response_messages = []
     with st.spinner("智能客服思考中……"):
-        res_stream = st.session_state["agent"].execute_stream(prompt)
+        res_stream = st.session_state["agent"].execute_stream(prompt, history=history)
 
         def capture(generator, cache_list):
 
@@ -34,5 +35,6 @@ if prompt:
                 yield chunk
 
         st.chat_message("assistant").write_stream(capture(res_stream, response_messages))
-        st.session_state["message"].append({"role": "assistant", "content": response_messages[-1]})
+        full_answer = "".join(response_messages).strip() or "抱歉, 我暂时无法回答这个问题"
+        st.session_state["message"].append({"role": "assistant", "content": full_answer})
 

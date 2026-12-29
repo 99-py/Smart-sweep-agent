@@ -1,3 +1,4 @@
+import os
 import time
 from typing import Optional
 import redis
@@ -5,16 +6,38 @@ import yaml
 from utils.path_tool import get_abs_path
 from utils.logger_handler import logger
 
+try:
+    from dotenv import load_dotenv
+    load_dotenv()
+except ImportError:
+    pass
+
 
 # Redis相关
 def load_redis_config():
     config_path = get_abs_path("config/redis.yml")
+    config = {}
     try:
         with open(config_path, "r", encoding="utf-8") as f:
-            return yaml.safe_load(f)
+            config = yaml.safe_load(f) or {}
     except FileNotFoundError:
         logger.warning(f"[redis_client] Redis配置文件不存在:{config_path}")
-        return None
+
+    env_host = os.getenv("REDIS_HOST")
+    env_port = os.getenv("REDIS_PORT")
+    env_db = os.getenv("REDIS_DB")
+    env_password = os.getenv("REDIS_PASSWORD")
+
+    if env_host:
+        config["host"] = env_host
+    if env_port:
+        config["port"] = int(env_port)
+    if env_db is not None and env_db != "":
+        config["db"] = int(env_db)
+    if env_password is not None:
+        config["password"] = env_password
+
+    return config or None
 
 redis_conf = load_redis_config()
 

@@ -1,6 +1,6 @@
 from langchain.agents import create_agent
 from agent.tools.agent_tools import rag_summarize, get_weather, get_user_location, get_user_id, \
-    fetch_external_data, fill_context_for_report
+    get_current_month, fetch_external_data, fill_context_for_report
 from agent.tools.middleware import monitor_tool, report_prompt_switch, log_before_model
 from model.factory import chat_model
 from utils.prompt_loader import load_system_prompts
@@ -16,6 +16,7 @@ class ReactAgent:
                 get_weather,
                 get_user_location,
                 get_user_id,
+                get_current_month,
                 fetch_external_data,
                 fill_context_for_report
             ],
@@ -31,9 +32,11 @@ class ReactAgent:
 
         if history:
             for item in history:
+                role = item["role"] if isinstance(item, dict) else item.role
+                content = item["content"] if isinstance(item, dict) else item.content
                 messages.append({
-                    "role": item.role,
-                    "content": item.content,
+                    "role": role,
+                    "content": content,
                 })
 
         messages.append({

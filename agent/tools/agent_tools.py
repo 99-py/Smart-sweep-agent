@@ -1,6 +1,10 @@
+import csv
+import hashlib
+import json
 import os.path
-import random
+from datetime import datetime
 from langchain_core.tools import tool
+from api.context import current_session_id_var, current_user_id_var
 from rag.rag_service import RagSummarizeService
 from utils.config_handler import agent_conf
 from utils.logger_handler import logger
@@ -8,7 +12,20 @@ from utils.path_tool import get_abs_path
 
 _rag_service = None
 user_ids = ["1001", "1002", "1003", "1004", "1005", "1006", "1007", "1008", "1009", "1010"]
+_CITIES = ["北京", "上海", "广州", "深圳", "杭州"]
+_CITY_WEATHER = {
+    "北京": "晴天, 气温26度, 空气湿度50%, 南风1级, AQI 21, 最近6小时降雨概率极低",
+    "上海": "多云, 气温24度, 空气湿度68%, 东南风2级, AQI 32, 最近6小时降雨概率较低",
+    "广州": "阵雨转阴, 气温28度, 空气湿度80%, 南风2级, AQI 28, 建议拖地后开启烘干",
+    "深圳": "多云间晴, 气温29度, 空气湿度75%, 东南风2级, AQI 24, 最近6小时降雨概率较低",
+    "杭州": "晴间多云, 气温25度, 空气湿度62%, 东风1级, AQI 26, 最近6小时降雨概率极低",
+}
 external_data = {}
+
+
+def _stable_pick(key: str, options: list[str]) -> str:
+    digest = hashlib.md5(key.encode("utf-8")).hexdigest()
+    return options[int(digest, 16) % len(options)]
 
 
 def get_rag_service() -> RagSummarizeService:
@@ -23,15 +40,41 @@ def rag_summarize(query: str) -> str:
 
 @tool(description="获取指定城市的天气, 以消息字符串的形式返回")
 def get_weather(city: str) -> str:
-    return f"城市{city}天气为晴天, 气温26度, 空气湿度50%, 南风1级, AOI21, 最近6小时降雨概率极低"
+    normalized_city = city.strip()
+    weather = _CITY_WEATHER.get(
+        normalized_city,
+        "晴天, 气温26度, 空气湿度50%, 南风1级, AQI 21, 最近6小时降雨概率极低",
+    )
+    return f"城市{normalized_city}天气为{weather}"
 
 @tool(description="获取用户所在城市的名称, 以纯字符串形式返回")
 def get_user_location() -> str:
-    return random.choice(["北京", "上海", "广州", "深圳", "杭州"])
+    key = current_user_id_var.get() or current_session_id_var.get()
+    if key:
+        return _stable_pick(key, _CITIES)
+    return _CITIES[0]
 
 @tool(description="获取用户ID, 以纯字符串形式返回")
 def get_user_id() -> str:
-    return random.choice(user_ids)
+    uid = current_user_id_var.get()
+    if uid:
+        try:
+            generate_external_data()
+        except FileNotFoundError:
+            pass
+        if uid in external_data or uid in user_ids:
+            return uid
+        return _stable_pick(uid, user_ids)
+
+    sid = current_session_id_var.get()
+    if sid:
+        return _stable_pick(sid, user_ids)
+
+    return user_ids[0]
+
+@tool(description="获取系统当前月份, 以YYYY-MM纯字符串形式返回")
+def get_current_month() -> str:
+    return datetime.now().strftime("%Y-%m")
 
 def generate_external_data():
     """
@@ -51,16 +94,19 @@ def generate_external_data():
         if not os.path.exists(external_data_path):
             raise FileNotFoundError(f"外部数据文件{external_data_path}不存在")
 
-        with open(external_data_path, "r", encoding="utf-8") as f:
-            for line in f.readlines()[1:]:
-                arr: list[str] = line.strip().split(",")
+        with open(external_data_path, "r", encoding="utf-8-sig", newline="") as f:
+            reader = csv.reader(f)
+            next(reader, None)  # 跳过表头
+            for row in reader:
+                if not row or len(row) < 6:
+                    continue
 
-                user_id: str = arr[0].replace('"', "")
-                feature: str = arr[1].replace('"', "")
-                efficiency: str = arr[2].replace('"', "")
-                consumables: str = arr[3].replace('"', "")
-                comparison: str = arr[4].replace('"', "")
-                time: str = arr[5].replace('"', "")
+                user_id = row[0].strip()
+                feature = row[1].strip()
+                efficiency = row[2].strip()
+                consumables = row[3].strip()
+                comparison = row[4].strip()
+                time = row[5].strip()
 
                 if user_id not in external_data:
                     external_data[user_id] = {}
@@ -76,7 +122,8 @@ def generate_external_data():
 def fetch_external_data(user_id: str, month: str) -> str:
     generate_external_data()
     try:
-        return external_data[user_id][month]
+        record = external_data[user_id][month]
+        return json.dumps(record, ensure_ascii=False)
     except KeyError:
         logger.warning(f"[fetch_external_data]未找到用户{user_id}在{month}的记录")
         return ""
@@ -90,4 +137,4 @@ def fill_context_for_report():
 
 
 if __name__ == '__main__':
-    print(fetch_external_data("1001", "2023-05"))
+    print(fetch_external_data.invoke({"user_id": "1001", "month": "2025-01"}))

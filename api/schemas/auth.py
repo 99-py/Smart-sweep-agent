@@ -1,14 +1,27 @@
-from pydantic import BaseModel, Field
-
+from pydantic import BaseModel, Field, field_validator
 
 
 class RegisterRequest(BaseModel):
     username: str = Field(..., min_length=3, max_length=64, description="用户名")
-    password: str = Field(..., min_length=6, description="密码, 至少6位")
+    password: str = Field(..., min_length=6, max_length=72, description="密码, 至少6位且不超过72字节")
+
+    @field_validator("password")
+    @classmethod
+    def validate_password_bytes(cls, value: str) -> str:
+        if len(value.encode("utf-8")) > 72:
+            raise ValueError("密码长度不能超过72字节")
+        return value
 
 class LoginRequest(BaseModel):
-    username: str = Field(..., description="用户名")
-    password: str = Field(..., description="密码")
+    username: str = Field(..., min_length=1, max_length=64, description="用户名")
+    password: str = Field(..., min_length=1, max_length=72, description="密码")
+
+    @field_validator("password")
+    @classmethod
+    def validate_password_bytes(cls, value: str) -> str:
+        if len(value.encode("utf-8")) > 72:
+            raise ValueError("密码长度不能超过72字节")
+        return value
 
 class TokenData(BaseModel):
     access_token: str = Field(..., description="JWT token")

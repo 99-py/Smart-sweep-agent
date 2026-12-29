@@ -42,9 +42,34 @@
 import MarkdownIt from 'markdown-it'
 
 const md = new MarkdownIt({
+  html: false,
   breaks: true,
   linkify: true,
 })
+
+const SAFE_LINK_PROTOCOLS = ['http:', 'https:', 'mailto:']
+md.validateLink = (url) => {
+  const trimmed = (url || '').trim()
+  if (trimmed.startsWith('#') || trimmed.startsWith('/')) {
+    return true
+  }
+  try {
+    const parsed = new URL(trimmed)
+    return SAFE_LINK_PROTOCOLS.includes(parsed.protocol)
+  } catch {
+    return false
+  }
+}
+
+const defaultLinkOpen =
+  md.renderer.rules.link_open ||
+  ((tokens, idx, options, env, self) => self.renderToken(tokens, idx, options))
+
+md.renderer.rules.link_open = (tokens, idx, options, env, self) => {
+  tokens[idx].attrSet('rel', 'noopener noreferrer')
+  tokens[idx].attrSet('target', '_blank')
+  return defaultLinkOpen(tokens, idx, options, env, self)
+}
 
 function normalizeMarkdown(content) {
   return (content || '')
