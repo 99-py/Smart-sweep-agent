@@ -3,6 +3,7 @@ from agent.tools.agent_tools import rag_summarize, get_weather, get_user_locatio
     get_current_month, fetch_external_data, fill_context_for_report
 from agent.tools.middleware import monitor_tool, report_prompt_switch, log_before_model
 from model.factory import chat_model
+from utils.config_handler import agent_conf
 from utils.prompt_loader import load_system_prompts
 
 
@@ -27,24 +28,66 @@ class ReactAgent:
             ]
         )
 
+    def _trim_history(self, history: list) -> list[dict]:
+        """按消息条数和字符预算倒序裁剪历史对话，并确保裁剪后首条消息为 user。"""
+        max_messages = int(agent_conf.get("max_history_messages", 12))
+        max_chars = int(agent_conf.get("max_history_chars", 6000))
+        if not history or max_messages <= 0 or max_chars <= 0:
+            return []
+
+        single_limit = max(1, max_chars // 2)
+        kept: list[dict] = []
+        total_chars = 0
+
+        for item in reversed(history):
+            role = item["role"] if isinstance(item, dict) else item.role
+            content = item["content"] if isinstance(item, dict) else item.content
+            if not content:
+                continue
+
+            text = str(content)
+            if len(text) > single_limit:
+                text = text[:single_limit] + "..."
+
+            if kept and (len(kept) >= max_messages or total_chars + len(text) > max_chars):
+                break
+            if not kept and len(text) > max_chars:
+                text = text[:max_chars]
+
+            kept.append({"role": role, "content": text})
+            total_chars += len(text)
+
+        kept.reverse()
+        while kept and kept[0]["role"] != "user":
+            kept.pop(0)
+        return kept
+
     def _build_input(self, query: str, history: list | None = None):
-        messages = []
-
-        if history:
-            for item in history:
-                role = item["role"] if isinstance(item, dict) else item.role
-                content = item["content"] if isinstance(item, dict) else item.content
-                messages.append({
-                    "role": role,
-                    "content": content,
-                })
-
+        messages = self._trim_history(history) if history else []
         messages.append({
             "role": "user",
             "content": query,
         })
-
         return {"messages": messages}
+
+    def _is_final_ai_message(self, msg) -> bool:
+        """过滤 HumanMessage、ToolMessage 以及带 tool_calls 的中间 AIMessage，仅保留最终助手回复。"""
+        if isinstance(msg, dict):
+            return msg.get("role") == "assistant" and not msg.get("tool_calls")
+
+        if getattr(msg, "tool_calls", None):
+            return False
+
+        msg_type = getattr(msg, "type", None)
+        class_name = msg.__class__.__name__
+        return msg_type in ("ai", "AIMessageChunk") or class_name.startswith("AIMessage")
+
+    def _is_tool_message(self, token, node_name: str = "") -> bool:
+        return (
+            node_name == "tools"
+            or getattr(token, "type", None) == "tool"
+            or token.__class__.__name__.startswith("ToolMessage")
+        )
 
     # 不展示 thinking 过程，兼容旧 /api/chat 接口
     def execute_stream(self, query: str, history: list | None = None):
@@ -64,7 +107,10 @@ class ReactAgent:
                 continue
 
             latest_message = chunk_messages[-1]
-            content = getattr(latest_message, "content", None)
+            if not self._is_final_ai_message(latest_message):
+                continue
+
+            content = self._extract_token_text(latest_message)
             if not content:
                 continue
 
@@ -112,35 +158,69 @@ class ReactAgent:
                     texts.append(block.get("text", ""))
             return "".join(texts)
 
+        if isinstance(token, dict) and isinstance(token.get("content"), str):
+            return token["content"]
+
         return ""
 
-    # 识别工具调用
-    def _extract_tool_name_from_token(self, token) -> str | None:
-        """
-            从 token chunk 中识别工具调用名称
-            Agent执行时, 模型可能先输出 tool_call_chunk,
-            例如决定调用 rag_summarize
-            我们把它转成 thinking 事件, 显示在前端思考过程里
-        """
+    def _extract_thinking_text(self, token) -> str:
+        """提取模型原生推理链文本（若后端模型返回 reasoning_content 或 thinking block）。"""
+        additional_kwargs = getattr(token, "additional_kwargs", None)
+        if isinstance(additional_kwargs, dict):
+            reasoning = additional_kwargs.get("reasoning_content")
+            if isinstance(reasoning, str) and reasoning:
+                return reasoning
+
         content_blocks = getattr(token, "content_blocks", None)
-
         if isinstance(content_blocks, list):
+            texts = []
             for block in content_blocks:
-                if isinstance(block, dict) and block.get("type") == "tool_call_chunk":
-                    name = block.get("name")
+                if isinstance(block, dict) and block.get("type") in ("thinking", "reasoning"):
+                    text = block.get("thinking") or block.get("text") or ""
+                    if text:
+                        texts.append(text)
+            if texts:
+                return "".join(texts)
+
+        return ""
+
+    def _extract_tool_calls_from_token(self, token) -> list[tuple[str | None, str]]:
+        """从 AIMessageChunk / token 中提取 (call_id_or_index, tool_name) 列表。"""
+        found: list[tuple[str | None, str]] = []
+
+        for attr_name in ("tool_call_chunks", "tool_calls"):
+            items = getattr(token, attr_name, None)
+            if isinstance(items, list):
+                for idx, item in enumerate(items):
+                    if isinstance(item, dict):
+                        name = item.get("name")
+                        call_id = item.get("id")
+                        if call_id is None and item.get("index") is not None:
+                            call_id = f"idx:{item.get('index')}"
+                    else:
+                        name = getattr(item, "name", None)
+                        call_id = getattr(item, "id", None)
                     if name:
-                        return name
+                        found.append((call_id, name))
 
-        content = getattr(token, "content", None)
+        for attr_name in ("content_blocks", "content"):
+            items = getattr(token, attr_name, None)
+            if isinstance(items, list):
+                for item in items:
+                    if isinstance(item, dict) and item.get("type") in ("tool_call_chunk", "tool_call"):
+                        name = item.get("name")
+                        call_id = item.get("id")
+                        if call_id is None and item.get("index") is not None:
+                            call_id = f"idx:{item.get('index')}"
+                        if name:
+                            found.append((call_id, name))
 
-        if isinstance(content, list):
-            for item in content:
-                if isinstance(item, dict) and item.get("type") == "tool_call_chunk":
-                    name = item.get("name")
-                    if name:
-                        return name
+        return found
 
-        return None
+    # 兼容保留单工具名提取接口
+    def _extract_tool_name_from_token(self, token) -> str | None:
+        calls = self._extract_tool_calls_from_token(token)
+        return calls[0][1] if calls else None
 
     # 流式输出，展示 thinking 过程和最终 answer
     def execute_event_stream(self, query: str, history: list | None = None):
@@ -150,7 +230,7 @@ class ReactAgent:
             1. thinking：小号灰色展示的执行过程
             2. answer：正常字号展示的最终答案
 
-            注意：thinking 不是模型私有推理链，而是可解释的执行过程提示。
+            注意：thinking 不是模型私有推理链（除非模型原生提供 reasoning_content），而是可解释的执行过程提示。
         """
         input_dict = self._build_input(query, history)
 
@@ -159,7 +239,10 @@ class ReactAgent:
             "content": "正在理解你的问题...\n"
         }
 
-        called_tools = set()
+        seen_tool_calls: set[str] = set()
+        step_round = 0
+        in_tools_node = False
+        has_tool_called = False
         has_answer_started = False
 
         for token, metadata in self.agent.stream(
@@ -170,30 +253,55 @@ class ReactAgent:
             # metadata 可用于判断当前 token 来自哪个 langgraph 节点
             node_name = metadata.get("langgraph_node", "") if isinstance(metadata, dict) else ""
 
-            # 1.识别工具调用 token
-            tool_name = self._extract_tool_name_from_token(token)
-            if tool_name and tool_name not in called_tools:
-                called_tools.add(tool_name)
+            # 1. 严格过滤工具返回节点与 ToolMessage，防止工具原始输出混入 answer
+            if self._is_tool_message(token, node_name):
+                in_tools_node = True
+                continue
+
+            if in_tools_node:
+                step_round += 1
+                in_tools_node = False
+
+            # 2. 识别工具调用 token（支持 tool_call_chunks / tool_calls / content_blocks / content）
+            tool_calls = self._extract_tool_calls_from_token(token)
+            if tool_calls:
+                emitted_tool = False
+                for idx, (call_id, tool_name) in enumerate(tool_calls):
+                    if call_id and not str(call_id).startswith("idx:"):
+                        dedup_key = f"{call_id}"
+                    else:
+                        dedup_key = f"{step_round}:{call_id or idx}:{tool_name}"
+                    if dedup_key not in seen_tool_calls:
+                        seen_tool_calls.add(dedup_key)
+                        has_tool_called = True
+                        emitted_tool = True
+                        yield {
+                            "type": "thinking",
+                            "content": f"正在调用工具 {tool_name}...\n"
+                        }
+                if emitted_tool or getattr(token, "tool_call_chunks", None):
+                    continue
+
+            if getattr(token, "tool_call_chunks", None):
+                continue
+
+            # 3. 若模型原生输出 reasoning_content 或 thinking block，归入 thinking 事件
+            thinking_text = self._extract_thinking_text(token)
+            if thinking_text:
                 yield {
                     "type": "thinking",
-                    "content": f"正在调用工具 {tool_name}...\n"
+                    "content": thinking_text,
                 }
-                continue
 
-            # 2.如果当前节点是工具节点, 可以给一个工具执行中的提示
-            if node_name == "tools":
-                continue
-
-            # 3.提取模型 token 文本
+            # 4. 提取模型 token 文本
             text = self._extract_token_text(token)
-
             if not text:
                 continue
 
-            # 4.第一次真正输出答案前, 补一个 thinking 提示
+            # 5. 第一次真正输出答案前, 补一个 thinking 提示
             if not has_answer_started:
                 has_answer_started = True
-                if called_tools:
+                if has_tool_called:
                     yield {
                         "type": "thinking",
                         "content": "工具结果已返回, 正在生成最终回答...\n"

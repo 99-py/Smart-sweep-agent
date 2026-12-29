@@ -1,1 +1,3 @@
 external_data_path: data/external/records.csv
+max_history_messages: 12
+max_history_chars: 6000

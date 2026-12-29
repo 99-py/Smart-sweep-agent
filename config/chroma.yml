@@ -7,6 +7,6 @@ data_path: data
 md5_hex_store: md5.text
 allow_knowledge_file_type: ["pdf", "txt"]
 
-chunk_size: 200
-chunk_overlap: 20
-separators: ["\n", "\n\n", ".", "!", "?", "。", "！", "？", "", " "]
+chunk_size: 400
+chunk_overlap: 60
+separators: ["\n\n", "\n", "。", "！", "？", "；", ".", "!", "?", ";", " ", ""]
