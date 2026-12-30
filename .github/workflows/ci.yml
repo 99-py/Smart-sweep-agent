@@ -23,12 +23,18 @@ jobs:
           pip install -r requirements.txt
 
       - name: Syntax check
-        run: python -m compileall -q api agent rag session utils tests scripts app.py test_mysql_connection.py
+        run: python -m compileall -q api agent model rag session utils tests scripts app.py test_mysql_connection.py
 
       - name: Run pytest
         env:
           LOG_TO_DB: "false"
-        run: pytest tests/ -v
+        run: |
+          set -o pipefail
+          if ! pytest tests/ -v --tb=short 2>&1 | tee /tmp/pytest.log; then
+            summary=$(tail -n 40 /tmp/pytest.log | tr '\n' ' ')
+            echo "::error title=Pytest Failure::${summary}"
+            exit 1
+          fi
 
   frontend-build:
     runs-on: ubuntu-latest
