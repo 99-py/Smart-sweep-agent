@@ -2,14 +2,28 @@
   <div class="chat-input-shell">
     <div class="chat-input">
       <textarea
+        ref="textareaRef"
         v-model="text"
         placeholder="给智扫通发送消息"
         rows="1"
-        @keydown.enter.exact.prevent="send"
-        :disabled="loading"
+        @input="autoResize"
+        @keydown.enter.exact.prevent="handleEnter"
       />
-      <button @click="send" :disabled="loading || !text.trim()" aria-label="发送消息">
-        {{ loading ? '···' : '发送' }}
+      <button
+        v-if="loading"
+        class="stop-btn"
+        @click="$emit('stop')"
+        aria-label="停止生成"
+      >
+        停止
+      </button>
+      <button
+        v-else
+        @click="send"
+        :disabled="!text.trim()"
+        aria-label="发送消息"
+      >
+        发送
       </button>
     </div>
     <p class="input-tip">内容由智能客服生成，请结合实际产品说明和环境判断。</p>
@@ -17,18 +31,41 @@
 </template>
 
 <script setup>
-import { ref } from 'vue'
+import { nextTick, ref } from 'vue'
 
 const props = defineProps({
   loading: { type: Boolean, default: false },
 })
-const emit = defineEmits(['send'])
+const emit = defineEmits(['send', 'stop'])
 
 const text = ref('')
+const textareaRef = ref(null)
+
+const autoResize = () => {
+  const el = textareaRef.value
+  if (!el) return
+  el.style.height = 'auto'
+  el.style.height = `${Math.min(el.scrollHeight, 160)}px`
+}
+
+const resetHeight = () => {
+  nextTick(() => {
+    if (textareaRef.value) {
+      textareaRef.value.style.height = 'auto'
+    }
+  })
+}
+
+const handleEnter = () => {
+  if (props.loading) return
+  send()
+}
+
 const send = () => {
   if (!text.value.trim() || props.loading) return
   emit('send', text.value)
   text.value = ''
+  resetHeight()
 }
 </script>
 
@@ -70,6 +107,7 @@ textarea {
   font-family: inherit;
   font-size: 15px;
   line-height: 1.55;
+  overflow-y: auto;
 }
 
 textarea::placeholder {
@@ -94,6 +132,14 @@ button {
 button:hover:not(:disabled) {
   transform: translateY(-1px);
   background: #0e8f70;
+}
+
+button.stop-btn {
+  background: #202123;
+}
+
+button.stop-btn:hover:not(:disabled) {
+  background: #374151;
 }
 
 button:disabled {

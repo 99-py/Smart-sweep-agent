@@ -317,6 +317,121 @@ class ReactAgent:
                 "content": text,
             }
 
+    # 异步非流式增量输出，供 FastAPI async /api/chat 接口使用
+    async def aexecute_stream(self, query: str, history: list | None = None):
+        input_dict = self._build_input(query, history)
+        last_content = ""
+
+        async for chunk in self.agent.astream(
+            input_dict,
+            stream_mode="values",
+            context={"report": False},
+        ):
+            if not isinstance(chunk, dict):
+                continue
+
+            chunk_messages = chunk.get("messages")
+            if not chunk_messages:
+                continue
+
+            latest_message = chunk_messages[-1]
+            if not self._is_final_ai_message(latest_message):
+                continue
+
+            content = self._extract_token_text(latest_message)
+            if not content:
+                continue
+
+            if content.startswith(last_content):
+                delta = content[len(last_content):]
+            else:
+                delta = content
+
+            last_content = content
+            if delta:
+                yield delta
+
+    # 异步 token 级事件流，供 FastAPI async SSE /api/chat/stream 使用
+    async def aexecute_event_stream(self, query: str, history: list | None = None):
+        input_dict = self._build_input(query, history)
+
+        yield {
+            "type": "thinking",
+            "content": "正在理解你的问题...\n",
+        }
+
+        seen_tool_calls: set[str] = set()
+        step_round = 0
+        in_tools_node = False
+        has_tool_called = False
+        has_answer_started = False
+
+        async for token, metadata in self.agent.astream(
+            input_dict,
+            stream_mode="messages",
+            context={"report": False},
+        ):
+            node_name = metadata.get("langgraph_node", "") if isinstance(metadata, dict) else ""
+
+            if self._is_tool_message(token, node_name):
+                in_tools_node = True
+                continue
+
+            if in_tools_node:
+                step_round += 1
+                in_tools_node = False
+
+            tool_calls = self._extract_tool_calls_from_token(token)
+            if tool_calls:
+                emitted_tool = False
+                for idx, (call_id, tool_name) in enumerate(tool_calls):
+                    if call_id and not str(call_id).startswith("idx:"):
+                        dedup_key = f"{call_id}"
+                    else:
+                        dedup_key = f"{step_round}:{call_id or idx}:{tool_name}"
+                    if dedup_key not in seen_tool_calls:
+                        seen_tool_calls.add(dedup_key)
+                        has_tool_called = True
+                        emitted_tool = True
+                        yield {
+                            "type": "thinking",
+                            "content": f"正在调用工具 {tool_name}...\n",
+                        }
+                if emitted_tool or getattr(token, "tool_call_chunks", None):
+                    continue
+
+            if getattr(token, "tool_call_chunks", None):
+                continue
+
+            thinking_text = self._extract_thinking_text(token)
+            if thinking_text:
+                yield {
+                    "type": "thinking",
+                    "content": thinking_text,
+                }
+
+            text = self._extract_token_text(token)
+            if not text:
+                continue
+
+            if not has_answer_started:
+                has_answer_started = True
+                if has_tool_called:
+                    yield {
+                        "type": "thinking",
+                        "content": "工具结果已返回, 正在生成最终回答...\n",
+                    }
+                else:
+                    yield {
+                        "type": "thinking",
+                        "content": "正在生成最终回答...\n",
+                    }
+
+            yield {
+                "type": "answer",
+                "content": text,
+            }
+
 
 if __name__ == '__main__':
     agent = ReactAgent()

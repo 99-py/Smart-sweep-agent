@@ -55,9 +55,9 @@
 - **后端框架**：FastAPI · Uvicorn · Pydantic
 - **LLM / Agent**：LangChain · LangGraph · 通义千问（qwen3-max）
 - **RAG**：Chroma · DashScope Embeddings（text-embedding-v4）
-- **数据库**：SQLAlchemy · MySQL（推荐）· SQLite fallback
-- **缓存 / 限流**：Redis
-- **认证**：python-jose（JWT）· passlib + bcrypt
+- **数据库**：SQLAlchemy 2.0（`AsyncSession` + 同步日志批写）· MySQL（`aiomysql` / `pymysql`）· SQLite fallback（`aiosqlite`）
+- **缓存 / 限流**：Redis（`redis.asyncio` 原生异步客户端 + Lua 原子限流）
+- **认证**：`PyJWT` · 原生 `bcrypt`
 - **前端**：Vue 3 · Vite · Pinia · Vue Router · Axios · markdown-it
 - **日志**：Python logging · QueueHandler / QueueListener · MySQL `app_logs`
 - **演示入口**：Streamlit
@@ -180,6 +180,16 @@ npm run dev
 ```
 
 默认前端地址：`http://localhost:5173`
+
+### 7. Docker Compose 一键启动（推荐）
+
+准备好 `.env`（至少包含 `DASHSCOPE_API_KEY` 与强随机 `JWT_SECRET_KEY`）后执行：
+
+```bash
+docker compose up -d --build
+```
+
+启动后访问 `http://localhost:5173`（前端 Nginx 已内置 `/api/` 无缓冲 SSE 反向代理，默认同源转发到后端 `backend:8000`）。
 
 ---
 

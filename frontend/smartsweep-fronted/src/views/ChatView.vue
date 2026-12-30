@@ -1,6 +1,12 @@
 <template>
   <div class="chat-view">
-    <aside class="sidebar">
+    <div
+      v-if="sidebarOpen"
+      class="sidebar-backdrop"
+      @click="sidebarOpen = false"
+    ></div>
+
+    <aside :class="['sidebar', { open: sidebarOpen }]">
       <div class="sidebar-header">
         <div class="brand">
           <div class="brand-mark">智</div>
@@ -8,6 +14,13 @@
             <h2>智扫通</h2>
             <p>扫地机器人智能顾问</p>
           </div>
+          <button
+            class="close-drawer-btn"
+            @click="sidebarOpen = false"
+            aria-label="关闭菜单"
+          >
+            ×
+          </button>
         </div>
         <button @click="startNewChat" class="new-chat-btn">新对话</button>
       </div>
@@ -33,49 +46,78 @@
 
     <main class="chat-area">
       <header class="chat-header">
-        <div>
+        <button
+          class="mobile-menu-btn"
+          @click="sidebarOpen = true"
+          aria-label="打开会话菜单"
+        >
+          ☰
+        </button>
+        <div class="header-title">
           <h1>{{ chatStore.currentSession?.title || '新的咨询' }}</h1>
           <p>让选购、排障和保养建议更清楚一点</p>
         </div>
+        <button
+          class="mobile-new-btn"
+          @click="startNewChat"
+          aria-label="新对话"
+        >
+          +
+        </button>
       </header>
 
-      <div class="messages-container" ref="messagesRef">
-        <div v-if="chatStore.messages.length === 0" class="empty-state">
-          <div class="empty-icon">智</div>
-          <h2>有什么扫地机器人问题？</h2>
-          <p>可以问我选购建议、故障排查、维护保养、参数对比等问题。</p>
-          <div class="quick-questions">
-            <button @click="sendMessage('小户型适合什么扫地机器人？')">
-              <span>小户型选购</span>
-              <small>适合 60㎡ 以下家庭</small>
-            </button>
-            <button @click="sendMessage('扫地机器人吸力变弱怎么办？')">
-              <span>吸力变弱排查</span>
-              <small>尘盒、滤网、主刷逐步检查</small>
-            </button>
-            <button @click="sendMessage('扫拖一体机器人如何维护？')">
-              <span>扫拖一体维护</span>
-              <small>水箱、拖布、耗材周期建议</small>
-            </button>
+      <div class="messages-wrapper">
+        <div class="messages-container" ref="messagesRef" @scroll="handleScroll">
+          <div v-if="chatStore.messages.length === 0" class="empty-state">
+            <div class="empty-icon">智</div>
+            <h2>有什么扫地机器人问题？</h2>
+            <p>可以问我选购建议、故障排查、维护保养、参数对比等问题。</p>
+            <div class="quick-questions">
+              <button @click="sendMessage('小户型适合什么扫地机器人？')">
+                <span>小户型选购</span>
+                <small>适合 60㎡ 以下家庭</small>
+              </button>
+              <button @click="sendMessage('扫地机器人吸力变弱怎么办？')">
+                <span>吸力变弱排查</span>
+                <small>尘盒、滤网、主刷逐步检查</small>
+              </button>
+              <button @click="sendMessage('扫拖一体机器人如何维护？')">
+                <span>扫拖一体维护</span>
+                <small>水箱、拖布、耗材周期建议</small>
+              </button>
+            </div>
           </div>
+
+          <template v-else>
+            <ChatMessage
+              v-for="(msg, idx) in chatStore.messages"
+              :key="idx"
+              :message="msg"
+            />
+          </template>
         </div>
 
-        <template v-else>
-          <ChatMessage
-            v-for="(msg, idx) in chatStore.messages"
-            :key="idx"
-            :message="msg"
-          />
-        </template>
+        <button
+          v-if="!shouldAutoScroll && chatStore.messages.length > 0"
+          class="scroll-bottom-btn"
+          @click="jumpToBottom"
+          aria-label="回到底部"
+        >
+          ↓ 回到底部
+        </button>
       </div>
 
-      <ChatInput @send="sendMessage" :loading="sending" />
+      <ChatInput
+        @send="sendMessage"
+        @stop="stopGeneration"
+        :loading="chatStore.isStreaming"
+      />
     </main>
   </div>
 </template>
 
 <script setup>
-import { ref, onMounted, nextTick } from 'vue'
+import { ref, watch, onMounted, nextTick } from 'vue'
 import { useRouter } from 'vue-router'
 import { useAuthStore } from '@/stores/auth'
 import { useChatStore } from '@/stores/chat'
@@ -87,15 +129,15 @@ const router = useRouter()
 const authStore = useAuthStore()
 const chatStore = useChatStore()
 
-const sending = ref(false)
 const messagesRef = ref(null)
+const shouldAutoScroll = ref(true)
+const sidebarOpen = ref(false)
 
 onMounted(async () => {
   chatStore.messages = []
   chatStore.currentSessionId = null
 
   await authStore.ensureUserInfo()
-
   await chatStore.fetchSessions()
 
   if (chatStore.sessions.length > 0) {
@@ -103,27 +145,43 @@ onMounted(async () => {
   }
 })
 
-const sendMessage = async (text) => {
-  sending.value = true
-  const timer = setInterval(scrollToBottom, 300)
+// 监听消息数量与末条流式内容变化，仅在用户处于底部附近时自动滚动
+watch(
+  () => {
+    const len = chatStore.messages.length
+    const last = len > 0 ? chatStore.messages[len - 1] : null
+    return [len, last?.content?.length || 0, last?.thinking?.length || 0]
+  },
+  () => {
+    if (shouldAutoScroll.value) {
+      scrollToBottom()
+    }
+  }
+)
 
-  try {
-    await chatStore.sendMessageStream(text)
-    scrollToBottom()
-  } catch (err) {
-    chatStore.messages.push({
-      role: 'assistant',
-      content: err?.message || '请求失败，请稍后再试',
-      created_at: new Date().toISOString(),
-    })
-  } finally {
-    clearInterval(timer)
-    sending.value = false
+const handleScroll = () => {
+  const el = messagesRef.value
+  if (!el) return
+  const distanceFromBottom = el.scrollHeight - el.scrollTop - el.clientHeight
+  shouldAutoScroll.value = distanceFromBottom < 80
+}
+
+const sendMessage = async (text) => {
+  shouldAutoScroll.value = true
+  scrollToBottom()
+  await chatStore.sendMessageStream(text)
+  if (shouldAutoScroll.value) {
     scrollToBottom()
   }
 }
 
+const stopGeneration = () => {
+  chatStore.stopGeneration()
+}
+
 const loadSession = async (sessionId) => {
+  sidebarOpen.value = false
+  shouldAutoScroll.value = true
   await chatStore.loadMessages(sessionId)
   scrollToBottom()
 }
@@ -135,14 +193,24 @@ const deleteSession = async (sessionId) => {
 }
 
 const startNewChat = () => {
-  if (sending.value) return
+  sidebarOpen.value = false
+  if (chatStore.isStreaming) {
+    chatStore.stopGeneration()
+  }
   chatStore.currentSessionId = null
   chatStore.messages = []
+  shouldAutoScroll.value = true
 }
 
 const logout = () => {
+  sidebarOpen.value = false
   authStore.logout()
   router.push('/login')
+}
+
+const jumpToBottom = () => {
+  shouldAutoScroll.value = true
+  scrollToBottom()
 }
 
 const scrollToBottom = () => {
@@ -156,11 +224,16 @@ const scrollToBottom = () => {
 
 <style scoped>
 .chat-view {
+  position: relative;
   display: flex;
   height: 100vh;
   min-width: 0;
   background: #f7f7f8;
   color: #202123;
+}
+
+.sidebar-backdrop {
+  display: none;
 }
 
 .sidebar {
@@ -207,6 +280,12 @@ const scrollToBottom = () => {
   margin-top: 4px;
   font-size: 12px;
   color: #8a8f98;
+}
+
+.close-drawer-btn,
+.mobile-menu-btn,
+.mobile-new-btn {
+  display: none;
 }
 
 .new-chat-btn {
@@ -308,10 +387,16 @@ const scrollToBottom = () => {
   height: 70px;
   display: flex;
   align-items: center;
+  gap: 12px;
   padding: 0 28px;
   background: rgba(247, 247, 248, 0.9);
   backdrop-filter: blur(14px);
   border-bottom: 1px solid #ececf1;
+}
+
+.header-title {
+  min-width: 0;
+  flex: 1;
 }
 
 .chat-header h1 {
@@ -320,12 +405,23 @@ const scrollToBottom = () => {
   line-height: 1.2;
   color: #202123;
   font-weight: 750;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 
 .chat-header p {
   margin-top: 5px;
   font-size: 13px;
   color: #8a8f98;
+}
+
+.messages-wrapper {
+  position: relative;
+  flex: 1;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
 }
 
 .messages-container {
@@ -344,6 +440,28 @@ const scrollToBottom = () => {
   background: #d9d9e3;
   border: 3px solid #f7f7f8;
   border-radius: 999px;
+}
+
+.scroll-bottom-btn {
+  position: absolute;
+  left: 50%;
+  bottom: 14px;
+  transform: translateX(-50%);
+  padding: 7px 14px;
+  border: 1px solid #d9d9e3;
+  border-radius: 999px;
+  background: #ffffff;
+  color: #374151;
+  font-size: 13px;
+  font-weight: 600;
+  cursor: pointer;
+  box-shadow: 0 8px 20px rgba(0, 0, 0, 0.08);
+  transition: border-color 0.16s ease, color 0.16s ease;
+}
+
+.scroll-bottom-btn:hover {
+  border-color: #10a37f;
+  color: #0f766e;
 }
 
 .empty-state {
@@ -425,11 +543,6 @@ const scrollToBottom = () => {
   line-height: 1.5;
 }
 
-.new-chat-btn:disabled {
-  opacity: 0.55;
-  cursor: not-allowed;
-}
-
 @media (max-width: 900px) {
   .sidebar {
     width: 260px;
@@ -447,8 +560,62 @@ const scrollToBottom = () => {
     display: block;
   }
 
+  .sidebar-backdrop {
+    display: block;
+    position: fixed;
+    inset: 0;
+    z-index: 30;
+    background: rgba(17, 24, 39, 0.36);
+  }
+
   .sidebar {
-    display: none;
+    position: fixed;
+    top: 0;
+    left: 0;
+    bottom: 0;
+    width: min(82vw, 300px);
+    z-index: 40;
+    transform: translateX(-100%);
+    transition: transform 0.22s ease;
+    box-shadow: 0 12px 36px rgba(0, 0, 0, 0.18);
+  }
+
+  .sidebar.open {
+    transform: translateX(0);
+  }
+
+  .close-drawer-btn {
+    display: grid;
+    place-items: center;
+    margin-left: auto;
+    width: 32px;
+    height: 32px;
+    border: none;
+    border-radius: 10px;
+    background: #f3f4f6;
+    color: #374151;
+    font-size: 20px;
+    cursor: pointer;
+  }
+
+  .mobile-menu-btn,
+  .mobile-new-btn {
+    display: grid;
+    place-items: center;
+    flex: 0 0 36px;
+    width: 36px;
+    height: 36px;
+    border: 1px solid #e5e7eb;
+    border-radius: 10px;
+    background: #fff;
+    color: #202123;
+    font-size: 18px;
+    cursor: pointer;
+  }
+
+  .mobile-new-btn {
+    color: #10a37f;
+    font-weight: 800;
   }
 
   .chat-area {
@@ -457,7 +624,11 @@ const scrollToBottom = () => {
 
   .chat-header {
     height: 62px;
-    padding: 0 18px;
+    padding: 0 14px;
+  }
+
+  .chat-header p {
+    display: none;
   }
 
   .empty-state h2 {

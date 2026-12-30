@@ -1,8 +1,8 @@
 import uuid
 from datetime import timedelta
+import anyio
 from fastapi import APIRouter, Depends
-from passlib.context import CryptContext
-from sqlalchemy.orm import Session
+from sqlalchemy.ext.asyncio import AsyncSession
 from api.dependencies.auth import get_current_user
 from api.dependencies.rate_limit import auth_rate_limit
 from api.exceptions.business import BusinessException
@@ -11,31 +11,30 @@ from api.schemas.auth import LoginRequest, RegisterRequest, TokenData, UserInfo
 from api.schemas.response import ApiResponse
 from session.session_manager import session_manager
 from utils.config_handler import auth_conf
-from utils.db import get_db
+from utils.db import get_async_db
 from utils.jwt_handler import create_access_token
-
-
+from utils.password_handler import hash_password, verify_password
 
 router = APIRouter()
-# CryptContext: 创建一个密码管理上下文, schemes: 用bcrypt加密算法, deprecated: 允许以后升级加密方案时, 自动识别旧密码并逐步迁移
-pwd_context = CryptContext(schemes=["bcrypt"], deprecated="auto")
 
 
 @router.post("/register", response_model=ApiResponse, status_code=201)
-def register(
+async def register(
         request: RegisterRequest,
-        db: Session = Depends(get_db),
+        db: AsyncSession = Depends(get_async_db),
         _: None = Depends(auth_rate_limit),
 ):
-    existing = session_manager.get_user_by_username(db=db, username=request.username)
+    existing = await session_manager.aget_user_by_username(db=db, username=request.username)
     if existing:
         raise BusinessException(code=409, message="用户名已存在")
 
-    user = session_manager.create_user(
+    # bcrypt 为 CPU 密集型计算，卸载到工作线程避免阻塞事件循环
+    password_hash = await anyio.to_thread.run_sync(hash_password, request.password)
+    user = await session_manager.acreate_user(
         db=db,
         user_id=str(uuid.uuid4()),
         username=request.username,
-        password_hash=pwd_context.hash(request.password),
+        password_hash=password_hash,
     )
 
     return ApiResponse(
@@ -45,15 +44,23 @@ def register(
         request_id=request_id_var.get(),
     )
 
+
 @router.post("/login", response_model=ApiResponse)
-def login(
+async def login(
         request: LoginRequest,
-        db: Session = Depends(get_db),
+        db: AsyncSession = Depends(get_async_db),
         _: None = Depends(auth_rate_limit),
 ):
-    user = session_manager.get_user_by_username(db=db, username=request.username)
+    user = await session_manager.aget_user_by_username(db=db, username=request.username)
+    password_ok = False
+    if user:
+        password_ok = await anyio.to_thread.run_sync(
+            verify_password,
+            request.password,
+            user.password_hash,
+        )
 
-    if not user or not pwd_context.verify(request.password, user.password_hash):
+    if not user or not password_ok:
         raise BusinessException(code=401, message="用户名或密码错误")
 
     if not user.is_active:
@@ -76,8 +83,9 @@ def login(
         request_id=request_id_var.get(),
     )
 
+
 @router.get("/me", response_model=ApiResponse)
-def get_me(current_user = Depends(get_current_user)):
+async def get_me(current_user=Depends(get_current_user)):
     return ApiResponse(
         code=200,
         message="获取用户信息成功",
@@ -88,20 +96,3 @@ def get_me(current_user = Depends(get_current_user)):
         ),
         request_id=request_id_var.get(),
     )
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-

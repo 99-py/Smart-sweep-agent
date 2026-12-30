@@ -4,33 +4,34 @@
 import os
 import sqlite3
 import time
+import anyio
 from fastapi import APIRouter
 from fastapi.responses import JSONResponse
 from sqlalchemy import text
 from api.context import request_id_var, request_start_time_var
 from utils.config_handler import chroma_conf
-from utils.db import db_session_scope
+from utils.db import async_db_session_scope
 from utils.path_tool import get_abs_path
-from utils.redis_client import get_redis
+from utils.redis_client import get_async_redis
 
 router = APIRouter()
 
 
-def _check_database() -> dict:
+async def _check_database() -> dict:
     try:
-        with db_session_scope() as db:
-            db.execute(text("SELECT 1"))
+        async with async_db_session_scope() as db:
+            await db.execute(text("SELECT 1"))
         return {"status": "ok"}
     except Exception as exc:
         return {"status": "error", "error": type(exc).__name__}
 
 
-def _check_redis() -> dict:
+async def _check_redis() -> dict:
     try:
-        client = get_redis()
+        client = await get_async_redis()
         if not client:
             return {"status": "degraded", "detail": "unavailable"}
-        client.ping()
+        await client.ping()
         return {"status": "ok"}
     except Exception as exc:
         return {"status": "degraded", "error": type(exc).__name__}
@@ -60,10 +61,10 @@ def _check_chroma() -> dict:
 
 
 @router.get("/health")
-def health_check():
-    db_status = _check_database()
-    redis_status = _check_redis()
-    chroma_status = _check_chroma()
+async def health_check():
+    db_status = await _check_database()
+    redis_status = await _check_redis()
+    chroma_status = await anyio.to_thread.run_sync(_check_chroma)
 
     components = {
         "database": db_status,

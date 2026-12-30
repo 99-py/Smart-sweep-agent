@@ -3,7 +3,7 @@ import hashlib
 import json
 import os.path
 from datetime import datetime
-from langchain_core.tools import tool
+from langchain_core.tools import StructuredTool, tool
 from api.context import current_session_id_var, current_user_id_var
 from rag.rag_service import RagSummarizeService
 from utils.config_handler import agent_conf
@@ -34,9 +34,21 @@ def get_rag_service() -> RagSummarizeService:
         _rag_service = RagSummarizeService()
     return _rag_service
 
-@tool(description="从向量知识库中检索扫地/扫拖机器人相关参考资料原文及来源出处")
-def rag_summarize(query: str) -> str:
+
+def _rag_summarize_sync(query: str) -> str:
     return get_rag_service().retrieve_context(query)
+
+
+async def _rag_summarize_async(query: str) -> str:
+    return await get_rag_service().aretrieve_context(query)
+
+
+rag_summarize = StructuredTool.from_function(
+    func=_rag_summarize_sync,
+    coroutine=_rag_summarize_async,
+    name="rag_summarize",
+    description="从向量知识库中检索扫地/扫拖机器人相关参考资料原文及来源出处",
+)
 
 @tool(description="获取指定城市的天气, 以消息字符串的形式返回")
 def get_weather(city: str) -> str:
