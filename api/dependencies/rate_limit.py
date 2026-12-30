@@ -1,7 +1,7 @@
 import os
 from fastapi import Request
 from api.exceptions.business import BusinessException, RateLimitException
-from utils.redis_client import get_redis, redis_conf
+from utils.redis_client import get_async_redis, redis_conf
 from utils.logger_handler import logger
 
 # 使用 Lua 脚本保证 INCR 与 EXPIRE 的原子性，同时自愈历史遗留的 TTL=-1 键，防止永久封禁
@@ -49,7 +49,7 @@ class RateLimiter:
         return direct_ip
 
     async def __call__(self, request: Request):
-        client = get_redis()
+        client = await get_async_redis()
         if not client:
             return
 
@@ -58,7 +58,7 @@ class RateLimiter:
         key = f"rate_limit:{client_ip}:{path}"
 
         try:
-            current = int(client.eval(_RATE_LIMIT_LUA, 1, key, self.window_seconds))
+            current = int(await client.eval(_RATE_LIMIT_LUA, 1, key, self.window_seconds))
             if current > self.max_requests:
                 logger.warning(f"[rate_limit]限流触发: ip={client_ip}, path={path}")
                 raise RateLimitException(

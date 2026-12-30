@@ -202,7 +202,8 @@ def test_vector_store_abs_path_and_manifest_lifecycle():
 
         with patch("rag.vector_store.Chroma", FakeChroma), \
              patch("rag.vector_store.RecursiveCharacterTextSplitter", FakeSplitter), \
-             patch("rag.vector_store.chroma_conf", fake_conf):
+             patch("rag.vector_store.chroma_conf", fake_conf), \
+             patch("rag.vector_store.get_embedding_model", return_value=MagicMock()):
             vs = VectorStoreService()
             assert os.path.isabs(vs.persist_directory)
             assert vs.persist_directory.endswith(os.path.join("chroma_db"))

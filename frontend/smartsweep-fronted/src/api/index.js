@@ -4,7 +4,7 @@ import router from '@/router'
 
 // 创建专用实例
 const apiClient = axios.create({
-    baseURL: import.meta.env.VITE_API_BASE_URL || 'http://localhost:8000',
+    baseURL: import.meta.env.VITE_API_BASE_URL ?? 'http://localhost:8000',
     timeout: 120000,    // 尽量长一点, 因为如果没有Redis走降级路线的话, 时间很可能会很长导致timeout
 })
 

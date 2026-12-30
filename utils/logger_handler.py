@@ -120,16 +120,21 @@ def _build_async_queue_handler(
     console_handler.setLevel(console_level)
     console_handler.setFormatter(DEFAULT_LOG_FORMAT)
 
-    # 创建批量数据库处理器
-    db_handler = DatabaseLogHandler(level=db_level)
-    db_handler.setFormatter(DEFAULT_LOG_FORMAT)
-    _db_handler = db_handler
+    handlers: list[logging.Handler] = [console_handler]
+    log_to_db = os.getenv("LOG_TO_DB", "true").strip().lower() not in ("0", "false", "no")
+    if log_to_db:
+        # 创建批量数据库处理器
+        db_handler = DatabaseLogHandler(level=db_level)
+        db_handler.setFormatter(DEFAULT_LOG_FORMAT)
+        _db_handler = db_handler
+        handlers.append(db_handler)
+    else:
+        _db_handler = None
 
     # 启动后台监听线程(消费者)
     _log_listener = logging.handlers.QueueListener(
         log_queue,
-        console_handler,
-        db_handler,
+        *handlers,
         respect_handler_level=True,     # 每个handler只处理符合自己级别的日志
     )
     _log_listener.start()       # 启动后台线程(全局唯一)

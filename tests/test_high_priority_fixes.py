@@ -62,47 +62,51 @@ def test_verify_session_access_blocks_idor():
         chat_router._verify_session_access(owned_session, None)
 
 
-def _fake_db_scope():
-    from contextlib import contextmanager
+def _fake_async_db_scope():
+    from contextlib import asynccontextmanager
 
-    @contextmanager
-    def _scope():
+    @asynccontextmanager
+    async def _scope():
         yield MagicMock()
 
     return _scope()
 
 
 def test_chat_endpoint_blocks_cross_user_session_and_propagates_context():
+    from unittest.mock import AsyncMock
+
     owned_session = SimpleNamespace(id="sess-1", user_id="user-1")
     other_user = SimpleNamespace(id="user-2")
     owner_user = SimpleNamespace(id="user-1")
     captured = {}
 
     class FakeAgent:
-        def execute_stream(self, query, history=None):
+        async def aexecute_stream(self, query, history=None):
             captured["user_id"] = current_user_id_var.get()
             captured["session_id"] = current_session_id_var.get()
             yield "你好"
             yield "！"
 
-    with patch.object(chat_router, "db_session_scope", side_effect=lambda: _fake_db_scope()), \
-         patch.object(chat_router.session_manager, "get_or_create_session", return_value=owned_session), \
-         patch.object(chat_router.session_manager, "get_messages", return_value=[]), \
-         patch.object(chat_router.session_manager, "add_turn_messages"), \
-         patch.object(chat_router, "get_agent", return_value=FakeAgent()):
-        with pytest.raises(ForbiddenException):
-            chat_router.chat(
+    async def _run():
+        with patch.object(chat_router, "async_db_session_scope", side_effect=lambda: _fake_async_db_scope()), \
+             patch.object(chat_router.session_manager, "aget_or_create_session", new=AsyncMock(return_value=owned_session)), \
+             patch.object(chat_router.session_manager, "aget_messages", new=AsyncMock(return_value=[])), \
+             patch.object(chat_router.session_manager, "aadd_turn_messages", new=AsyncMock()), \
+             patch.object(chat_router, "get_agent", return_value=FakeAgent()):
+            with pytest.raises(ForbiddenException):
+                await chat_router.chat(
+                    request=ChatRequest(query="你好", session_id="sess-1"),
+                    _=None,
+                    current_user=other_user,
+                )
+
+            return await chat_router.chat(
                 request=ChatRequest(query="你好", session_id="sess-1"),
                 _=None,
-                current_user=other_user,
+                current_user=owner_user,
             )
 
-        resp = chat_router.chat(
-            request=ChatRequest(query="你好", session_id="sess-1"),
-            _=None,
-            current_user=owner_user,
-        )
-
+    resp = asyncio.run(_run())
     assert resp.data.answer == "你好！"
     assert captured == {"user_id": "user-1", "session_id": "sess-1"}
     assert current_user_id_var.get() is None
@@ -110,87 +114,98 @@ def test_chat_endpoint_blocks_cross_user_session_and_propagates_context():
 
 
 def test_chat_endpoint_sanitizes_internal_errors():
+    from unittest.mock import AsyncMock
+
     session = SimpleNamespace(id="sess-1", user_id="user-1")
     user = SimpleNamespace(id="user-1")
 
     class BrokenAgent:
-        def execute_stream(self, query, history=None):
+        async def aexecute_stream(self, query, history=None):
             raise RuntimeError("SELECT * FROM secret_table failed at /srv/app.py")
+            yield  # pragma: no cover
 
-    with patch.object(chat_router, "db_session_scope", side_effect=lambda: _fake_db_scope()), \
-         patch.object(chat_router.session_manager, "get_or_create_session", return_value=session), \
-         patch.object(chat_router.session_manager, "get_messages", return_value=[]), \
-         patch.object(chat_router, "get_agent", return_value=BrokenAgent()):
-        with pytest.raises(AgentException) as exc_info:
-            chat_router.chat(
-                request=ChatRequest(query="你好", session_id="sess-1"),
-                _=None,
-                current_user=user,
-            )
+    async def _run():
+        with patch.object(chat_router, "async_db_session_scope", side_effect=lambda: _fake_async_db_scope()), \
+             patch.object(chat_router.session_manager, "aget_or_create_session", new=AsyncMock(return_value=session)), \
+             patch.object(chat_router.session_manager, "aget_messages", new=AsyncMock(return_value=[])), \
+             patch.object(chat_router, "get_agent", return_value=BrokenAgent()):
+            with pytest.raises(AgentException) as exc_info:
+                await chat_router.chat(
+                    request=ChatRequest(query="你好", session_id="sess-1"),
+                    _=None,
+                    current_user=user,
+                )
+            return exc_info.value.message
 
-    assert "secret_table" not in exc_info.value.message
-    assert "/srv/app.py" not in exc_info.value.message
+    msg = asyncio.run(_run())
+    assert "secret_table" not in msg
+    assert "/srv/app.py" not in msg
 
 
 def test_chat_stream_blocks_idor_sets_context_and_sanitizes_errors():
+    from unittest.mock import AsyncMock
+
     owned_session = SimpleNamespace(id="sess-stream", user_id="user-1")
     other_user = SimpleNamespace(id="user-2")
     owner_user = SimpleNamespace(id="user-1")
     captured = {"steps": []}
 
     class FakeAgent:
-        def execute_event_stream(self, query, history=None):
+        async def aexecute_event_stream(self, query, history=None):
             captured["steps"].append((current_user_id_var.get(), current_session_id_var.get()))
             yield {"type": "thinking", "content": "思考中"}
             captured["steps"].append((current_user_id_var.get(), current_session_id_var.get()))
             yield {"type": "answer", "content": "ok"}
 
     class BrokenAgent:
-        def execute_event_stream(self, query, history=None):
+        async def aexecute_event_stream(self, query, history=None):
             raise RuntimeError("db password leaked")
+            yield  # pragma: no cover
 
-    with patch.object(chat_router, "db_session_scope", side_effect=lambda: _fake_db_scope()), \
-         patch.object(chat_router.session_manager, "get_or_create_session", return_value=owned_session), \
-         patch.object(chat_router.session_manager, "get_messages", return_value=[]), \
-         patch.object(chat_router.session_manager, "add_turn_messages"), \
-         patch.object(chat_router, "get_agent", return_value=FakeAgent()):
-        with pytest.raises(ForbiddenException):
-            chat_router.chat_stream(
+    async def _collect(resp):
+        chunks = []
+        async for item in resp.body_iterator:
+            chunks.append(item.decode("utf-8") if isinstance(item, bytes) else item)
+        return "".join(chunks)
+
+    async def _run():
+        with patch.object(chat_router, "async_db_session_scope", side_effect=lambda: _fake_async_db_scope()), \
+             patch.object(chat_router.session_manager, "aget_or_create_session", new=AsyncMock(return_value=owned_session)), \
+             patch.object(chat_router.session_manager, "aget_messages", new=AsyncMock(return_value=[])), \
+             patch.object(chat_router.session_manager, "aadd_turn_messages", new=AsyncMock()), \
+             patch.object(chat_router, "get_agent", return_value=FakeAgent()):
+            with pytest.raises(ForbiddenException):
+                await chat_router.chat_stream(
+                    request=ChatRequest(query="你好", session_id="sess-stream"),
+                    _=None,
+                    current_user=other_user,
+                )
+
+            response = await chat_router.chat_stream(
                 request=ChatRequest(query="你好", session_id="sess-stream"),
                 _=None,
-                current_user=other_user,
+                current_user=owner_user,
             )
+            body = await _collect(response)
 
-        response = chat_router.chat_stream(
-            request=ChatRequest(query="你好", session_id="sess-stream"),
-            _=None,
-            current_user=owner_user,
-        )
+        with patch.object(chat_router, "async_db_session_scope", side_effect=lambda: _fake_async_db_scope()), \
+             patch.object(chat_router.session_manager, "aget_or_create_session", new=AsyncMock(return_value=owned_session)), \
+             patch.object(chat_router.session_manager, "aget_messages", new=AsyncMock(return_value=[])), \
+             patch.object(chat_router, "get_agent", return_value=BrokenAgent()):
+            err_resp = await chat_router.chat_stream(
+                request=ChatRequest(query="你好", session_id="sess-stream"),
+                _=None,
+                current_user=owner_user,
+            )
+            err_body = await _collect(err_resp)
 
-        async def _collect(resp):
-            chunks = []
-            async for item in resp.body_iterator:
-                chunks.append(item.decode("utf-8") if isinstance(item, bytes) else item)
-            return "".join(chunks)
+        return body, err_body
 
-        body = asyncio.run(_collect(response))
-
+    body, err_body = asyncio.run(_run())
     assert '"type": "answer"' in body
     assert captured["steps"] == [("user-1", "sess-stream"), ("user-1", "sess-stream")]
     assert current_user_id_var.get() is None
     assert current_session_id_var.get() is None
-
-    with patch.object(chat_router, "db_session_scope", side_effect=lambda: _fake_db_scope()), \
-         patch.object(chat_router.session_manager, "get_or_create_session", return_value=owned_session), \
-         patch.object(chat_router.session_manager, "get_messages", return_value=[]), \
-         patch.object(chat_router, "get_agent", return_value=BrokenAgent()):
-        response = chat_router.chat_stream(
-            request=ChatRequest(query="你好", session_id="sess-stream"),
-            _=None,
-            current_user=owner_user,
-        )
-        err_body = asyncio.run(_collect(response))
-
     assert '"type": "error"' in err_body
     assert "db password leaked" not in err_body
 
@@ -283,15 +298,17 @@ def test_rate_limiter_proxy_trust_and_atomic_lua():
         assert limiter_trusted._get_client_ip(untrusted_req) == "203.0.113.99"
         assert limiter_trusted._get_client_ip(proxy_req) == "198.51.100.7"
 
+    from unittest.mock import AsyncMock
+
     fake_redis = MagicMock()
-    fake_redis.eval.return_value = 3
-    with patch("api.dependencies.rate_limit.get_redis", return_value=fake_redis):
+    fake_redis.eval = AsyncMock(return_value=3)
+    with patch("api.dependencies.rate_limit.get_async_redis", new=AsyncMock(return_value=fake_redis)):
         with pytest.raises(RateLimitException) as exc_info:
             asyncio.run(limiter_default(untrusted_req))
 
     assert exc_info.value.code == 429
     assert exc_info.value.data == {"retry_after": 60}
-    fake_redis.eval.assert_called_once_with(
+    fake_redis.eval.assert_awaited_once_with(
         _RATE_LIMIT_LUA,
         1,
         "rate_limit:203.0.113.99:/api/chat",

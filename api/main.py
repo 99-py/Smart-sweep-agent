@@ -14,15 +14,18 @@ from api.context import request_id_var, request_start_time_var
 from api.exceptions.business import BusinessException
 from api.middleware.middleware import LoggingMiddleware
 from api.routers import health, chat, auth
-from utils.db import init_db
+from utils.db import aclose_db, ainit_db
 from utils.logger_handler import logger, shutdown_logging
+from utils.redis_client import aclose_redis
 
 
 @asynccontextmanager
 async def lifespan(_app: FastAPI):
-    """应用生命周期管理：启动时初始化表结构，停机时刷空异步日志队列。"""
-    init_db()
+    """应用生命周期管理：启动时异步初始化表结构，停机时释放异步连接池并刷空日志。"""
+    await ainit_db()
     yield
+    await aclose_redis()
+    await aclose_db()
     shutdown_logging()
 
 
@@ -184,7 +187,7 @@ async def global_exception_handler(request: Request, exc: Exception):
 
 
 @app.get("/")
-def root():
+async def root():
     return {
         "message": "SmartSweepAgent API is running",
         "version": "0.5.0",
