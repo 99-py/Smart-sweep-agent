@@ -295,3 +295,37 @@ def test_engineering_artifacts_and_frontend_upgrades():
     assert "setInterval" not in chat_view
     assert "shouldAutoScroll" in chat_view
     assert "sidebarOpen" in chat_view
+
+
+def test_lazy_model_factory_imports_without_dashscope_key():
+    import importlib
+    from model import factory as model_factory
+
+    old_chat = model_factory._chat_model
+    old_emb = model_factory._embedding_model
+    model_factory._chat_model = None
+    model_factory._embedding_model = None
+    fake_chat = MagicMock()
+    fake_emb = MagicMock()
+
+    try:
+        with patch.dict(os.environ, {}, clear=False):
+            os.environ.pop("DASHSCOPE_API_KEY", None)
+            with patch.object(model_factory.ChatModelFactory, "generator", return_value=fake_chat) as chat_gen, \
+                 patch.object(model_factory.EmbeddingModelFactory, "generator", return_value=fake_emb) as emb_gen:
+                # 重新加载依赖模块不应触发模型初始化
+                for mod_name in ("agent.react_agent", "rag.rag_service", "rag.vector_store", "api.main"):
+                    mod = importlib.import_module(mod_name)
+                    importlib.reload(mod)
+                chat_gen.assert_not_called()
+                emb_gen.assert_not_called()
+
+                # 首次按需访问时才触发生成器（PEP 562 兼容属性 & getter）
+                assert model_factory.chat_model is fake_chat
+                assert model_factory.get_embedding_model() is fake_emb
+                chat_gen.assert_called_once()
+                emb_gen.assert_called_once()
+    finally:
+        model_factory._chat_model = old_chat
+        model_factory._embedding_model = old_emb
+

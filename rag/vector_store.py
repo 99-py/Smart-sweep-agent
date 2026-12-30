@@ -3,7 +3,7 @@ import os
 from langchain_chroma import Chroma
 from langchain_core.documents import Document
 from langchain_text_splitters import RecursiveCharacterTextSplitter
-from model.factory import embedding_model
+from model.factory import get_embedding_model
 from utils.config_handler import chroma_conf
 from utils.file_handler import txt_loader, pdf_loader, listdir_with_allowed_type, get_file_md5_hex
 from utils.logger_handler import logger
@@ -20,7 +20,7 @@ class VectorStoreService:
         self._empty_warned = False
         self.vector_store = Chroma(
             collection_name=chroma_conf["collection_name"],
-            embedding_function=embedding_model,
+            embedding_function=get_embedding_model(),
             persist_directory=persist_dir,
         )
         self.spliter = RecursiveCharacterTextSplitter(

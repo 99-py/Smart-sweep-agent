@@ -13,6 +13,7 @@ class BaseModelFactory(ABC):
     def generator(self) -> Optional[Embeddings | BaseChatModel]:
         pass
 
+
 class ChatModelFactory(BaseModelFactory):
     def generator(self) -> Optional[Embeddings | BaseChatModel]:
         return ChatTongyi(
@@ -20,11 +21,36 @@ class ChatModelFactory(BaseModelFactory):
             streaming=True,
         )
 
+
 class EmbeddingModelFactory(BaseModelFactory):
     def generator(self) -> Optional[Embeddings | BaseChatModel]:
         return DashScopeEmbeddings(model=rag_conf["embedding_model_name"])
 
-chat_model = ChatModelFactory().generator()
-embedding_model = EmbeddingModelFactory().generator()
+
+_chat_model = None
+_embedding_model = None
 
 
+def get_chat_model():
+    """惰性初始化对话模型单例，避免模块导入阶段强依赖 DASHSCOPE_API_KEY。"""
+    global _chat_model
+    if _chat_model is None:
+        _chat_model = ChatModelFactory().generator()
+    return _chat_model
+
+
+def get_embedding_model():
+    """惰性初始化向量模型单例，避免模块导入阶段强依赖 DASHSCOPE_API_KEY。"""
+    global _embedding_model
+    if _embedding_model is None:
+        _embedding_model = EmbeddingModelFactory().generator()
+    return _embedding_model
+
+
+def __getattr__(name: str):
+    """PEP 562 模块级兼容属性：按需懒加载 chat_model / embedding_model。"""
+    if name == "chat_model":
+        return get_chat_model()
+    if name == "embedding_model":
+        return get_embedding_model()
+    raise AttributeError(f"module {__name__!r} has no attribute {name!r}")

@@ -3,7 +3,7 @@ import anyio
 from langchain_core.documents import Document
 from langchain_core.output_parsers import StrOutputParser
 from langchain_core.prompts import PromptTemplate
-from model.factory import chat_model
+from model.factory import get_chat_model
 from rag.retriever import HybridRetriever
 from utils.cache import cache_service
 from utils.logger_handler import logger
@@ -15,12 +15,14 @@ class RagSummarizeService(object):
         self.retriever = HybridRetriever()
         self.prompt_text = None
         self.prompt_template = None
-        self.model = chat_model
+        self.model = None
         self.chain = None
 
     def _ensure_chain(self):
         """仅在独立调用 rag_summarize() 时惰性构建 LLM 总结链，避免 Agent 工具路径触发无谓模型初始化。"""
         if self.chain is None:
+            if self.model is None:
+                self.model = get_chat_model()
             self.prompt_text = load_rag_prompts()
             self.prompt_template = PromptTemplate.from_template(self.prompt_text)
             self.chain = self.prompt_template | self.model | StrOutputParser()
